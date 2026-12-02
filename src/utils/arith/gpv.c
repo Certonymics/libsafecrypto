@@ -42,7 +42,12 @@
 
 #include <math.h>
 
+// DEBUG_GPV prints the secret basis f, g, F, G to stderr on every key
+// generation. Keep it at 0; a build with it on must not ship.
 #define DEBUG_GPV               0
+#if DEBUG_GPV
+#error "DEBUG_GPV writes the master secret key to stderr"
+#endif
 #define CRT_NTRU_SOLVE          1
 
 

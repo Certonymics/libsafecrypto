@@ -4986,7 +4986,7 @@ solve_NTRU_intermediate(falcon_keygen *fk,
 		if (scale_k + scale_FG < maxbl_fg) {
 			scale_k = maxbl_fg - scale_FG;
 			if (scale_k > 62) {
-				fprintf(stderr, "scale_k = %d is too big\n", scale_k);
+				//fprintf(stderr, "scale_k = %d is too big\n", scale_k);
 				break;
 			}
 		}
@@ -5034,7 +5034,7 @@ solve_NTRU_intermediate(falcon_keygen *fk,
 	 * this is a failure.
 	 */
 	if (maxbl_FG > (slen * 31)) {
-		fprintf(stderr, "%d could not fit in slen=%d\n", maxbl_FG, slen);
+		//fprintf(stderr, "%d could not fit in slen=%d\n", maxbl_FG, slen);
 		return 0;
 	}
 
@@ -5982,7 +5982,7 @@ int solve_NTRU(falcon_keygen *fk, int32_t *F, int32_t *G,
 		depth = logn;
 		while (depth -- > 0) {
 			if (!solve_NTRU_intermediate(fk, f, g, depth)) {
-				fprintf(stderr, "Failed intermediate at depth = %d\n", depth);
+				//fprintf(stderr, "Failed intermediate at depth = %d\n", depth);
 				return 0;
 			}
 		}
@@ -5993,28 +5993,28 @@ int solve_NTRU(falcon_keygen *fk, int32_t *F, int32_t *G,
 		if (fk->ternary) {
 			while (depth -- > 1) {
 				if (!solve_NTRU_intermediate(fk, f, g, depth)) {
-					fprintf(stderr, "Failed intermediate at depth %u\n", depth);
+					//fprintf(stderr, "Failed intermediate at depth %u\n", depth);
 					return 0;
 				}
 			}
 			if (!solve_NTRU_ternary_depth0(fk, f, g)) {
-				fprintf(stderr, "Failed binary depth 0\n");
+				//fprintf(stderr, "Failed binary depth 0\n");
 				return 0;
 			}
 		}
 		else {
 			while (depth -- > 2) {
 				if (!solve_NTRU_intermediate(fk, f, g, depth)) {
-					fprintf(stderr, "Failed intermediate at depth %u\n", depth);
+					//fprintf(stderr, "Failed intermediate at depth %u\n", depth);
 					return 0;
 				}
 			}
 			if (!solve_NTRU_binary_depth1(fk, f, g)) {
-				fprintf(stderr, "Failed binary depth 1\n");
+				//fprintf(stderr, "Failed binary depth 1\n");
 				return 0;
 			}
 			if (!solve_NTRU_binary_depth0(fk, f, g)) {
-				fprintf(stderr, "Failed binary depth 0\n");
+				//fprintf(stderr, "Failed binary depth 0\n");
 				return 0;
 			}
 		}
@@ -6027,7 +6027,7 @@ int solve_NTRU(falcon_keygen *fk, int32_t *F, int32_t *G,
 	if (!poly_big_to_small(F, fk->tmp, logn, fk->ternary)
 		|| !poly_big_to_small(G, fk->tmp + n, logn, fk->ternary))
 	{
-		fprintf(stderr, "Failed big to small\n");
+		//fprintf(stderr, "Failed big to small\n");
 		return 0;
 	}
 

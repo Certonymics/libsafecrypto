@@ -101,6 +101,12 @@ void *sc_realloc(void *ptr, size_t size)
 
 void sc_free(void *pptr, size_t len)
 {
+    // Callers free buffers that were never allocated (for example the master
+    // tree of an object that only encrypts), and memset(NULL, ...) is
+    // undefined even with a zero length
+    if (NULL == pptr) {
+        return;
+    }
     memset(pptr, 0, len);
     free(pptr);
 }

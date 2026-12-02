@@ -137,8 +137,13 @@ typedef unsigned __int128 uint128_t;
 #define SC_STRUCT_PACKED
 #define SC_STRUCT_PACK_END     _Pragma("pack(pop)")
 #else
+// Not packed, as on Apple targets. The library takes pointers to struct
+// members (for example the statistics counters and the error queue), and a
+// pointer to a member of a packed struct may be misaligned: dereferencing it
+// is undefined behaviour, which UBSan reports on Linux. No struct here is
+// serialised by its layout, so packing them only cost alignment.
 #define SC_STRUCT_PACK_START
-#define SC_STRUCT_PACKED       __attribute__((__packed__))
+#define SC_STRUCT_PACKED
 #define SC_STRUCT_PACK_END
 #endif
 #endif

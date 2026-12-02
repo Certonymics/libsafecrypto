@@ -4963,13 +4963,18 @@ solve_NTRU_intermediate(falcon_keygen *fk,
 		max_kx = 0;
 		for (u = 0; u < n; u ++) {
 			int64_t kx;
+			uint64_t abs_kx;
 
 			kx = fpr_rint(rt2[u]);
-			if (kx < 0) {
-				kx = -kx;
-			}
-			if ((uint64_t)kx > max_kx) {
-				max_kx = kx;
+			/*
+			 * Take the magnitude in unsigned arithmetic: llrint()
+			 * returns INT64_MIN for an out-of-range or NaN value,
+			 * and negating that is undefined. Its magnitude, 2^63,
+			 * fails the 2^62 bound below, so the basis is rejected.
+			 */
+			abs_kx = (kx < 0)? (uint64_t)0 - (uint64_t)kx : (uint64_t)kx;
+			if (abs_kx > max_kx) {
+				max_kx = abs_kx;
 			}
 		}
 		if (max_kx >= ((uint64_t)1 << 62)) {

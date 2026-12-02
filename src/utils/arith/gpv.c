@@ -649,6 +649,19 @@ DOUBLE gram_schmidt_norm(SINT32 *f, SINT32 *g, size_t n,
     sc_fft_t *ctx_fft = create_fft(n);
     sc_complex_t *f_fft, *g_fft, *F, *G;
     f_fft = SC_MALLOC(sizeof(sc_complex_t) * 4 * n);
+    if (NULL == f2 || NULL == ctx_fft || NULL == f_fft) {
+        if (f2) {
+            SC_FREE(f2, sizeof(DOUBLE) * 2 * n);
+        }
+        if (ctx_fft) {
+            destroy_fft(ctx_fft);
+        }
+        if (f_fft) {
+            SC_FREE(f_fft, sizeof(sc_complex_t) * 4 * n);
+        }
+        // A negative norm tells the caller to stop rather than retry
+        return -1;
+    }
     g_fft = f_fft + n;
     F = g_fft + n;
     G = F + n;
@@ -661,13 +674,19 @@ DOUBLE gram_schmidt_norm(SINT32 *f, SINT32 *g, size_t n,
         F[i] = f_fft[i] / temp;
         G[i] = g_fft[i] / temp;
     }
-
-    SC_FREE(f_fft, sizeof(sc_complex_t) * 4 * n);
 #endif
 
     inv_fft_dbl(ctx_fft, f2, F);
     inv_fft_dbl(ctx_fft, g2, G);
     destroy_fft(ctx_fft);
+#if 0
+#else
+    // F and G live inside f_fft, so it can only be freed once they have been
+    // read. Freeing it before the inverse FFTs (as this did until 2026-12)
+    // read zeroed memory, so the second norm was always 0 and this half of
+    // the key-quality check never rejected a key.
+    SC_FREE(f_fft, sizeof(sc_complex_t) * 4 * n);
+#endif
 
     DOUBLE b_N1 = 0;
     for(i=n; i--;) {
@@ -1570,6 +1589,9 @@ step2:
 
     // Step 3. calculate the GramSchmidt norm
     gs_norm = gram_schmidt_norm(f, g, n, q, bd);
+    if (gs_norm < 0) {
+        goto finish; // allocation failure
+    }
     if (
         isnan(gs_norm)
     ) {
@@ -1962,6 +1984,9 @@ static SINT32 gpv_gen_basis_enhanced(safecrypto_t *sc, SINT32 *f, SINT32 *g, SIN
     const SINT32 *ntt_r_32 = (SC_SCHEME_IBE_DLP == sc->scheme)? sc->dlp_ibe->params->r : 0;
 
     falcon_keygen *fk = falcon_keygen_new(sc, 768 == n, ntt_params, ntt_w_16, ntt_r_16, sc_log2_32(n));
+    if (NULL == fk) {
+        goto finish;
+    }
 
     // Step 1. set standard deviation of Gaussian distribution
     DOUBLE bd;
@@ -2131,6 +2156,9 @@ step2:
 
     // Step 3. calculate the GramSchmidt norm
     gs_norm = gram_schmidt_norm(f, g, n, q, bd);
+    if (gs_norm < 0) {
+        goto finish; // allocation failure
+    }
     if (
         isnan(gs_norm)
     ) {
@@ -2206,8 +2234,6 @@ step2:
         goto step2;
     }
 
-    falcon_keygen_free(fk);
-
     retval = num_retries;
 
 #if DEBUG_GPV == 1
@@ -2215,6 +2241,8 @@ step2:
 #endif
 
 finish:
+    falcon_keygen_free(fk);
+
 #if DEBUG_GPV == 1
     SC_TIMER_STOP(timer);
     SC_TIMER_STOP(total_timer);

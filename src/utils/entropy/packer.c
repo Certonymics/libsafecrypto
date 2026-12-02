@@ -156,7 +156,7 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
     else {
         // If the fixed length buffer is too small then return NULL
         max_bytes = *olen;
-        if (NULL == *obuffer || (max_bits>>3) > *olen) {
+        if (NULL == *obuffer || ((max_bits + 7) >> 3) > *olen || ilen > *olen) {
             return NULL;
         }
     }
@@ -174,6 +174,7 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
     if (use_internal_buffer) {
         packer->buffer = SC_MALLOC(max_bytes);
         if (NULL == packer->buffer) {
+            SC_FREE(packer, sizeof(sc_packer_t));
             return NULL;
         }
     }
@@ -190,6 +191,7 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
         packer->scratch     = 0;
         packer->head        = 0;
         packer->tail        = 0;
+        packer->in_bits     = SIZE_MAX;
     }
     else {
         packer->bits        = max_bytes << 3;
@@ -197,6 +199,7 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
         packer->scratch     = 0;
         packer->head        = max_bytes;
         packer->tail        = 0;
+        packer->in_bits     = ilen << 3; // reads past the input fail
 
         // Copy the input buffer
         memcpy(packer->buffer, ibuffer, ilen);
@@ -226,8 +229,8 @@ static SINT32 destroy(sc_packer_t **packer)
         return SC_FUNC_FAILURE;
     }
 
-    SINT32 max_bytes = l_packer->buffer_alloc;
-    if (l_packer->use_internal_buffer) {
+    size_t max_bytes = l_packer->buffer_alloc;
+    if (l_packer->use_internal_buffer && l_packer->buffer) {
         SC_FREE(l_packer->buffer, max_bytes);
     }
     SC_FREE(*packer, sizeof(sc_packer_t));
@@ -251,6 +254,9 @@ static SINT32 peek_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 #endif
 
     if (0 == bits_left) {
+        if (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc) {
+            return SC_FUNC_FAILURE;
+        }
         scratch     = u8_to_host(packer->buffer + packer->tail);
         bits_left   = HOST_PACKER_BITS;
     }
@@ -262,6 +268,9 @@ static SINT32 peek_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 
     *value = scratch << (bits - bits_left);
     bits -= bits_left;
+    if (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc) {
+        return SC_FUNC_FAILURE;
+    }
     scratch = u8_to_host(packer->buffer + packer->tail);
     *value |= scratch >> (HOST_PACKER_BITS - bits);
     return SC_FUNC_SUCCESS;
@@ -274,10 +283,23 @@ static SINT32 read_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
     if (0 == bits) {
         return SC_FUNC_SUCCESS;
     }
+    if (bits > 32) {
+        return SC_FUNC_FAILURE;
+    }
+
+    // Reject a read that would consume bits beyond the end of the input.
+    // The internal buffer is rounded up to a whole scratch word, so without
+    // this a short input would silently decode as if zero-padded.
+    if (packer->in_bits != SIZE_MAX &&
+        bits > packer->in_bits - ((packer->tail << 3) - packer->bits_left)) {
+        return SC_FUNC_FAILURE;
+    }
 
     for(;;) {
         if (0 == packer->bits_left) {
-            if (packer->tail > ((packer->bits >> 3) - HOST_PACKER_BYTES)) {
+            // Compare without subtracting, so that a buffer shorter than a
+            // scratch word cannot underflow the bound
+            if (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc) {
                 return SC_FUNC_FAILURE;
             }
 
@@ -289,7 +311,7 @@ static SINT32 read_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 
         if (bits <= packer->bits_left) {
             *value |= packer->scratch >> (packer->bits_left - bits);
-            packer->scratch &= (1L << (packer->bits_left - bits)) - 1;
+            packer->scratch &= ((SCRATCH_TYPE)1 << (packer->bits_left - bits)) - 1;
             packer->bits_left -= bits;
             packer->bits_out += bits;
             return SC_FUNC_SUCCESS;
@@ -303,8 +325,17 @@ static SINT32 read_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 
 static SINT32 write_bits(sc_packer_t *packer, UINT32 value, size_t bits)
 {
-    // Verify that there is sufficient space in the output buffer to continue
-    if (packer->head > ((packer->bits >> 3) - HOST_PACKER_BYTES)) {
+    if (0 == bits) {
+        return SC_FUNC_SUCCESS;
+    }
+    if (bits > 32) {
+        return SC_FUNC_FAILURE;
+    }
+
+    // Verify that there is sufficient space in the output buffer to continue.
+    // The bound is the allocation, not packer->bits: that counter grows with
+    // every write (it reports the bits written), so it never stopped a write.
+    if (packer->head + HOST_PACKER_BYTES > packer->buffer_alloc) {
         return SC_FUNC_FAILURE;
     }
 
@@ -323,7 +354,9 @@ static SINT32 write_bits(sc_packer_t *packer, UINT32 value, size_t bits)
     }
 
     // Update the scratch buffer to fill it and update the input data
-    packer->scratch |= value >> (bits - packer->bits_left);
+    if (packer->bits_left) {
+        packer->scratch |= value >> (bits - packer->bits_left);
+    }
 
     // Copy the 32/64-bit scratch buffer contents to the output buffer
     host_to_u8(packer->buffer + packer->head, packer->scratch);
@@ -339,14 +372,19 @@ static SINT32 flush(sc_packer_t *packer)
 {
     // Flush any outstanding bits in the flash buffer to the output buffer
     if (packer->bits_left < HOST_PACKER_BITS) {
-        SINT32 num_bytes = (HOST_PACKER_BITS - packer->bits_left + 7) >> 3;
+        UINT8 tmp[HOST_PACKER_BYTES];
+        size_t num_bytes = (HOST_PACKER_BITS - packer->bits_left + 7) >> 3;
         packer->bits_out += num_bytes << 3;
 
-        if (packer->head > ((packer->bits >> 3) - num_bytes)) {
+        if (packer->head > packer->buffer_alloc ||
+            num_bytes > packer->buffer_alloc - packer->head) {
             return SC_FUNC_FAILURE;
         }
 
-        host_to_u8(packer->buffer + packer->head, packer->scratch);
+        // Write only the bytes that hold data: a whole scratch word could
+        // run past the end of the buffer
+        host_to_u8(tmp, packer->scratch);
+        memcpy(packer->buffer + packer->head, tmp, num_bytes);
         packer->head       += num_bytes;
         packer->scratch     = 0;
         packer->bits_left   = HOST_PACKER_BITS;
@@ -357,7 +395,7 @@ static SINT32 flush(sc_packer_t *packer)
 
 static size_t is_data_avail(sc_packer_t *packer)
 {
-    return packer->tail <= ((packer->bits >> 3) - HOST_PACKER_BYTES);
+    return packer->tail + HOST_PACKER_BYTES <= packer->buffer_alloc;
 }
 
 static size_t get_bits(sc_packer_t *packer)
@@ -377,9 +415,9 @@ static SINT32 get_buffer(sc_packer_t *packer, UINT8 **buffer, size_t *len)
     *len    = packer->head;
 
     if (packer->use_internal_buffer) {
-        // Allocate resources for a new buffer
-        SINT32 max_bytes = (((packer->bits + 31)>>5)<<2);
-        packer->buffer = SC_MALLOC(max_bytes);
+        // Allocate resources for a new buffer of the same size; the caller
+        // now owns the old one
+        packer->buffer = SC_MALLOC(packer->buffer_alloc);
         if (NULL == packer->buffer) {
             return SC_FUNC_FAILURE;
         }

@@ -75,6 +75,7 @@ endif WITH_ENS_SIG
 if WITH_DLP_IBE
 TESTS                   += func_alg_dlp_ibe \
                            func_alg_dlp_ibe_huffman \
+                           func_dlp_ibe_robust \
                            func_ibe_test
 endif WITH_DLP_IBE
 
@@ -157,6 +158,11 @@ func_alg_dlp_ibe_SOURCES             = func_alg_dlp_ibe.c \
                                        $(top_srcdir)/include/safecrypto.h
 func_alg_dlp_ibe_LDADD               = $(top_builddir)/libs/libsafecrypto.la -lm
 func_alg_dlp_ibe_LDFLAGS             = -static
+
+func_dlp_ibe_robust_SOURCES          = func_dlp_ibe_robust.c \
+                                       $(top_srcdir)/include/safecrypto.h
+func_dlp_ibe_robust_LDADD            = $(top_builddir)/libs/libsafecrypto.la -lm
+func_dlp_ibe_robust_LDFLAGS          = -static
 
 func_alg_dlp_ibe_huffman_SOURCES     = func_alg_dlp_ibe.c \
                                        $(top_srcdir)/include/safecrypto.h

@@ -42,7 +42,12 @@
 
 #include <math.h>
 
+// DEBUG_GPV prints the secret basis f, g, F, G to stderr on every key
+// generation. Keep it at 0; a build with it on must not ship.
 #define DEBUG_GPV               0
+#if DEBUG_GPV
+#error "DEBUG_GPV writes the master secret key to stderr"
+#endif
 #define CRT_NTRU_SOLVE          1
 
 
@@ -2229,9 +2234,9 @@ SINT32 gpv_gen_basis(safecrypto_t *sc, SINT32 *f, SINT32 *g, SINT32 *h,
     SINT32 *F, SINT32 *G, SINT32 recreate_flag)
 {
 #if CRT_NTRU_SOLVE == 0
-    gpv_gen_basis_original(sc, f, g, h, n, q, sampling, prng_ctx, F, G, recreate_flag);
+    return gpv_gen_basis_original(sc, f, g, h, n, q, sampling, prng_ctx, F, G, recreate_flag);
 #else
-    gpv_gen_basis_enhanced(sc, f, g, h, n, q, sampling, prng_ctx, F, G, recreate_flag);
+    return gpv_gen_basis_enhanced(sc, f, g, h, n, q, sampling, prng_ctx, F, G, recreate_flag);
 #endif
 }
 
@@ -2742,7 +2747,7 @@ ffSampling_inner_fft3(safecrypto_t *sc,
     if (logn == 0) {
         DOUBLE r0, r1, rx;
         DOUBLE sigma = tree[0];
-        fprintf(stderr, "sigma = %f\n", sigma);
+        //fprintf(stderr, "sigma = %f\n", sigma);
 
         utils_sampling_t *gauss = create_sampler(
             sc->sampling, SAMPLING_64BIT, sc->blinding, 1, SAMPLING_DISABLE_BOOTSTRAP,

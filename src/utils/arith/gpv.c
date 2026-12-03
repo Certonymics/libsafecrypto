@@ -679,14 +679,12 @@ DOUBLE gram_schmidt_norm(SINT32 *f, SINT32 *g, size_t n,
     inv_fft_dbl(ctx_fft, f2, F);
     inv_fft_dbl(ctx_fft, g2, G);
     destroy_fft(ctx_fft);
-#if 0
-#else
+
     // F and G live inside f_fft, so it can only be freed once they have been
     // read. Freeing it before the inverse FFTs (as this did until 2026-12)
     // read zeroed memory, so the second norm was always 0 and this half of
     // the key-quality check never rejected a key.
     SC_FREE(f_fft, sizeof(sc_complex_t) * 4 * n);
-#endif
 
     DOUBLE b_N1 = 0;
     for(i=n; i--;) {

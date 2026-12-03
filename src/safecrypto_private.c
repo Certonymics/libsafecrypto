@@ -89,6 +89,9 @@ void *sc_malloc(size_t len)
     memset(ptr, 0, len);
 #else
     void *ptr = malloc(len);
+    if (NULL == ptr) {
+        return NULL;
+    }
     memset(ptr, 0, len);
 #endif
     return ptr;

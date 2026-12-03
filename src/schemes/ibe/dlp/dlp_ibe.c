@@ -521,6 +521,11 @@ SINT32 dlp_ibe_keygen(safecrypto_t *sc)
 
 #if DLP_IBE_USE_ENHANCED_EXTRACT == 1
     if (SC_FUNC_SUCCESS != create_master_tree(sc, q, n_bits, gpv.f, gpv.g, gpv.F, gpv.G)) {
+        // Do not leave a key pair behind that keygen reported as failed
+        SC_FREE(sc->privkey->key, 4 * n * sizeof(SINT32));
+        SC_FREE(sc->pubkey->key, 2 * n * sizeof(SINT32));
+        sc->privkey->len = 0;
+        sc->pubkey->len = 0;
         goto finish_free;
     }
 #else

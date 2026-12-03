@@ -5,7 +5,9 @@ name: sanitizers
 # the ChaCha20 CSPRNG known-answer test. See .github/sanitizers.sh.
 
 on:
+  # Pull requests run it for their branches, so pushes only for master
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
@@ -28,5 +30,6 @@ jobs:
       - name: Build and test with ASan + UBSan
         env:
           CC: clang
+          CXX: clang++
           NTT: ${{ matrix.ntt }}
         run: .github/sanitizers.sh

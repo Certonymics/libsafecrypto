@@ -55,7 +55,6 @@ typedef struct sc_packer {
     size_t buffer_alloc;
     size_t head;
     size_t tail;
-    size_t in_bits;     ///< Bits of input a reader may consume (SIZE_MAX if no input buffer)
     size_t bits_in;
     size_t bits_out;
     sc_entropy_t *coder;

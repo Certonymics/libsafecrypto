@@ -7,10 +7,13 @@
 # also builds with --enable-runtime-ntt, as the iOS, Android and WASM builds
 # do; NTT=static uses the generated tables, as native builds do.
 #
-# Run from a clean checkout: .github/sanitizers.sh   (CC and NTT optional)
+# Run from a clean checkout: .github/sanitizers.sh   (CC, CXX and NTT optional)
 set -eu
 
 CC=${CC:-clang}
+# The C++ binding links with LDFLAGS too, so it needs the same compiler
+# family: g++ rejects -rtlib=compiler-rt and has no clang sanitizer runtime.
+CXX=${CXX:-clang++}
 NTT=${NTT:-static}
 JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
@@ -34,7 +37,7 @@ fi
 
 ./autogen.sh
 # shellcheck disable=SC2086
-./configure CC="$CC" $CONFIGURE_ARGS CFLAGS="${EXTRA_CFLAGS:-} $SAN" LDFLAGS="${EXTRA_LDFLAGS:-} $SAN_LDFLAGS"
+./configure CC="$CC" CXX="$CXX" $CONFIGURE_ARGS CFLAGS="${EXTRA_CFLAGS:-} $SAN" LDFLAGS="${EXTRA_LDFLAGS:-} $SAN_LDFLAGS"
 
 # UBSan stays in recover mode while building, because the build runs the NTT
 # table generator; any report it prints fails the job here instead.

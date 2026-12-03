@@ -191,7 +191,6 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
         packer->scratch     = 0;
         packer->head        = 0;
         packer->tail        = 0;
-        packer->in_bits     = SIZE_MAX;
     }
     else {
         packer->bits        = max_bytes << 3;
@@ -199,7 +198,6 @@ static sc_packer_t * create(safecrypto_t *sc, sc_entropy_t *coder,
         packer->scratch     = 0;
         packer->head        = max_bytes;
         packer->tail        = 0;
-        packer->in_bits     = ilen << 3; // reads past the input fail
 
         // Copy the input buffer
         memcpy(packer->buffer, ibuffer, ilen);
@@ -254,10 +252,10 @@ static SINT32 peek_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 #endif
 
     if (0 == bits_left) {
-        if (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc) {
-            return SC_FUNC_FAILURE;
-        }
-        scratch     = u8_to_host(packer->buffer + packer->tail);
+        // Past the end of the buffer a peek sees zero bits: entropy decoders
+        // peek a whole code length even when fewer bits remain
+        scratch     = (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc)?
+                      0 : u8_to_host(packer->buffer + packer->tail);
         bits_left   = HOST_PACKER_BITS;
     }
 
@@ -268,10 +266,8 @@ static SINT32 peek_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
 
     *value = scratch << (bits - bits_left);
     bits -= bits_left;
-    if (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc) {
-        return SC_FUNC_FAILURE;
-    }
-    scratch = u8_to_host(packer->buffer + packer->tail);
+    scratch = (packer->tail + HOST_PACKER_BYTES > packer->buffer_alloc)?
+              0 : u8_to_host(packer->buffer + packer->tail);
     *value |= scratch >> (HOST_PACKER_BITS - bits);
     return SC_FUNC_SUCCESS;
 }
@@ -287,13 +283,10 @@ static SINT32 read_bits(sc_packer_t *packer, UINT32 *value, size_t bits)
         return SC_FUNC_FAILURE;
     }
 
-    // Reject a read that would consume bits beyond the end of the input.
-    // The internal buffer is rounded up to a whole scratch word, so without
-    // this a short input would silently decode as if zero-padded.
-    if (packer->in_bits != SIZE_MAX &&
-        bits > packer->in_bits - ((packer->tail << 3) - packer->bits_left)) {
-        return SC_FUNC_FAILURE;
-    }
+    // A read may consume the zero padding that rounds the internal buffer up
+    // to a whole scratch word (message recovery in the DLP and ENS signatures
+    // reads it), but never past the allocation. Callers that need an exact
+    // input length check it before decoding, as DLP IBE does.
 
     for(;;) {
         if (0 == packer->bits_left) {

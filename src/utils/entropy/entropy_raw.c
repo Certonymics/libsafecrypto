@@ -36,8 +36,8 @@ SINT32 decode_raw_signed_32(sc_packer_t *packer, size_t n, SINT32 *p, size_t bit
 {
     size_t i;
     UINT32 sign, sign_extension, value;
-    sign           = 1 << (bits - 1);
-    sign_extension = ((1 << (32 - bits)) - 1) << bits;
+    sign           = (UINT32)1 << (bits - 1);
+    sign_extension = (bits < 32)? (UINT32)0xFFFFFFFF << bits : 0;
 
     for (i=0; i<n; i++) {
        	// Obtain the sign bit, create a mask for sign extension and read the raw bits
@@ -84,8 +84,8 @@ SINT32 decode_raw_signed_16(sc_packer_t *packer, size_t n, SINT16 *p, size_t bit
 {
     size_t i;
     UINT32 sign, sign_extension, value;
-    sign           = 1 << (bits - 1);
-    sign_extension = ((1 << (16 - bits)) - 1) << bits;
+    sign           = (UINT32)1 << (bits - 1);
+    sign_extension = (((UINT32)1 << (16 - bits)) - 1) << bits;
 
     for (i=0; i<n; i++) {
        	// Obtain the sign bit, create a mask for sign extension and read the raw bits
@@ -132,8 +132,8 @@ SINT32 decode_raw_signed_8(sc_packer_t *packer, size_t n, SINT8 *p, size_t bits)
 {
     size_t i;
     UINT32 sign, sign_extension, value;
-    sign           = 1 << (bits - 1);
-    sign_extension = ((1 << (8 - bits)) - 1) << bits;
+    sign           = (UINT32)1 << (bits - 1);
+    sign_extension = (((UINT32)1 << (8 - bits)) - 1) << bits;
 
     for (i=0; i<n; i++) {
         // Obtain the sign bit, create a mask for sign extension and read the raw bits

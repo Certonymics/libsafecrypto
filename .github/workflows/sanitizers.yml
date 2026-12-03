@@ -1,0 +1,35 @@
+name: sanitizers
+
+# AddressSanitizer + UndefinedBehaviorSanitizer run of DLP IBE key
+# generation, extraction and round trips, malformed keys and ciphertexts, and
+# the ChaCha20 CSPRNG known-answer test. See .github/sanitizers.sh.
+
+on:
+  # Pull requests run it for their branches, so pushes only for master
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  asan-ubsan:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ntt: [static, runtime]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf autoconf-archive automake libtool make pkg-config check clang zip unzip
+      - name: Build and test with ASan + UBSan
+        env:
+          CC: clang
+          CXX: clang++
+          NTT: ${{ matrix.ntt }}
+        run: .github/sanitizers.sh

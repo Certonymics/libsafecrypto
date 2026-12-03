@@ -597,9 +597,13 @@ void * gaussian_cdf_create_64(prng_ctx_t *prng_ctx, FLOAT tail, FLOAT sigma, siz
     s = 0.5L * d;
     gauss->cdf[0] = 0;
     for (i=1; i<gauss->cdf_size-1; i++) {
-        gauss->cdf[i] = s;
-        if (gauss->cdf[i] == 0)        // overflow
+        // Stop before converting a value that does not fit in 64 bits: the
+        // conversion is undefined, and the old "== 0" overflow test only
+        // caught it where it happens to wrap (x86), not where it saturates
+        // (arm64). Both end in the same table: all ones from here on.
+        if (s >= 18446744073709551616.0L)
             break;
+        gauss->cdf[i] = s;
         s += d * expl(e * ((LONGDOUBLE) (i*i)));
     }
     for (; i<gauss->cdf_size; i++) {

@@ -84,9 +84,9 @@ restart:
 
 static UINT32 set_threshold(UINT32 discard)
 {
-    UINT32 thresh = (SCA_PATTERN_SAMPLE_DISCARD_LO == discard)? 1 << (32 - 4) :
-                    (SCA_PATTERN_SAMPLE_DISCARD_MD == discard)? 1 << (32 - 2) :
-                    (SCA_PATTERN_SAMPLE_DISCARD_HI == discard)? 1 << (32 - 1) :
+    UINT32 thresh = (SCA_PATTERN_SAMPLE_DISCARD_LO == discard)? (UINT32)1 << (32 - 4) :
+                    (SCA_PATTERN_SAMPLE_DISCARD_MD == discard)? (UINT32)1 << (32 - 2) :
+                    (SCA_PATTERN_SAMPLE_DISCARD_HI == discard)? (UINT32)1 << (32 - 1) :
                                                                 0;
     return thresh;
 }

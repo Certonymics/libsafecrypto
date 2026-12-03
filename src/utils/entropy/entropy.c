@@ -69,7 +69,7 @@ SINT32 entropy_dist_destroy(safecrypto_t *sc, size_t dist)
 
 SINT32 entropy_poly_encode_32(sc_packer_t *packer, size_t n, const SINT32 *p,
 	size_t bits, entropy_sign_e signedness, sc_entropy_type_e type,
-    size_t dist, size_t *coded_bits)
+    size_t dist, void *coded_bits)
 {
     SINT32 retval;
     if (NULL == packer) {
@@ -103,7 +103,12 @@ SINT32 entropy_poly_encode_32(sc_packer_t *packer, size_t n, const SINT32 *p,
 	}
 
     if (NULL != coded_bits) {
-        *coded_bits += utils_entropy.pack_get_bits(packer) - coded;
+        // coded_bits usually points into the packed statistics struct, so it
+        // may be misaligned: update it with memcpy through a void pointer
+        size_t total;
+        memcpy(&total, coded_bits, sizeof(total));
+        total += utils_entropy.pack_get_bits(packer) - coded;
+        memcpy(coded_bits, &total, sizeof(total));
     }
     return retval;
 }
@@ -151,7 +156,7 @@ SINT32 entropy_poly_decode_32(sc_packer_t *packer, size_t n, SINT32 *p,
 
 SINT32 entropy_poly_encode_16(sc_packer_t *packer, size_t n, const SINT16 *p,
 	size_t bits, entropy_sign_e signedness, sc_entropy_type_e type,
-    size_t dist, size_t *coded_bits)
+    size_t dist, void *coded_bits)
 {
     SINT32 retval;
 
@@ -186,7 +191,12 @@ SINT32 entropy_poly_encode_16(sc_packer_t *packer, size_t n, const SINT16 *p,
 	}
 
     if (NULL != coded_bits) {
-        *coded_bits += utils_entropy.pack_get_bits(packer) - coded;
+        // coded_bits usually points into the packed statistics struct, so it
+        // may be misaligned: update it with memcpy through a void pointer
+        size_t total;
+        memcpy(&total, coded_bits, sizeof(total));
+        total += utils_entropy.pack_get_bits(packer) - coded;
+        memcpy(coded_bits, &total, sizeof(total));
     }
     return retval;
 }
@@ -234,7 +244,7 @@ SINT32 entropy_poly_decode_16(sc_packer_t *packer, size_t n, SINT16 *p,
 
 SINT32 entropy_poly_encode_8(sc_packer_t *packer, size_t n, const SINT8 *p,
     size_t bits, entropy_sign_e signedness, sc_entropy_type_e type,
-    size_t dist, size_t *coded_bits)
+    size_t dist, void *coded_bits)
 {
     SINT32 retval;
 
@@ -269,7 +279,12 @@ SINT32 entropy_poly_encode_8(sc_packer_t *packer, size_t n, const SINT8 *p,
     }
 
     if (NULL != coded_bits) {
-        *coded_bits += utils_entropy.pack_get_bits(packer) - coded;
+        // coded_bits usually points into the packed statistics struct, so it
+        // may be misaligned: update it with memcpy through a void pointer
+        size_t total;
+        memcpy(&total, coded_bits, sizeof(total));
+        total += utils_entropy.pack_get_bits(packer) - coded;
+        memcpy(coded_bits, &total, sizeof(total));
     }
     return retval;
 }

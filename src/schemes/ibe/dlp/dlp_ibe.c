@@ -429,17 +429,20 @@ static SINT32 create_master_tree(safecrypto_t *sc,
         SC_FREE(sc->dlp_ibe->master_tree, master_tree_len);
     }
     sc->dlp_ibe->master_tree = SC_MALLOC(master_tree_len);
-    sc->dlp_ibe->master_tree_len = master_tree_len;
-    if (NULL == temp) {
+    if (NULL == sc->dlp_ibe->master_tree) {
+        sc->dlp_ibe->master_tree_len = 0;
         SC_FREE(temp, temp_len);
         return SC_FUNC_FAILURE;
     }
+    sc->dlp_ibe->master_tree_len = master_tree_len;
 
     // Create the DLP IBE master tree
     load_skey(sc->dlp_ibe->master_tree, q, f, g, F, G, nbits, 0, temp);
 
     // Release temporary memory resources
     SC_FREE(temp, temp_len);
+
+    return SC_FUNC_SUCCESS;
 }
 #endif
 
@@ -476,12 +479,16 @@ SINT32 dlp_ibe_keygen(safecrypto_t *sc)
     sc->stats.keygen_num++;
 
 
-    SINT32 num_retries = -1;
-    while (num_retries < 0) {
-        num_retries = gpv_gen_basis(sc, gpv.f, gpv.g, h, n, q,
-            sc->sc_gauss, sc->prng_ctx[0], gpv.F, gpv.G, 0);
-        sc->stats.keygen_num_trials += num_retries + 1;
+    // gpv_gen_basis() retries internally until it finds a basis that
+    // passes the quality check; a negative value means it failed outright
+    // (for example on an allocation failure).
+    SINT32 retval = SC_FUNC_FAILURE;
+    SINT32 num_retries = gpv_gen_basis(sc, gpv.f, gpv.g, h, n, q,
+        sc->sc_gauss, sc->prng_ctx[0], gpv.F, gpv.G, 0);
+    if (num_retries < 0) {
+        goto finish_free;
     }
+    sc->stats.keygen_num_trials += num_retries + 1;
 
     // Allocate key pair memory
     if (NULL == sc->privkey->key) {
@@ -495,6 +502,7 @@ SINT32 dlp_ibe_keygen(safecrypto_t *sc)
         sc->pubkey->key = SC_MALLOC(2 * n * sizeof(SINT32));
         if (NULL == sc->pubkey->key) {
             SC_FREE(sc->privkey->key, 4 * n * sizeof(SINT32));
+            sc->privkey->len = 0;
             goto finish_free;
         }
     }
@@ -512,7 +520,14 @@ SINT32 dlp_ibe_keygen(safecrypto_t *sc)
     sc->pubkey->len = n;
 
 #if DLP_IBE_USE_ENHANCED_EXTRACT == 1
-    create_master_tree(sc, q, n_bits, gpv.f, gpv.g, gpv.F, gpv.G);
+    if (SC_FUNC_SUCCESS != create_master_tree(sc, q, n_bits, gpv.f, gpv.g, gpv.F, gpv.G)) {
+        // Do not leave a key pair behind that keygen reported as failed
+        SC_FREE(sc->privkey->key, 4 * n * sizeof(SINT32));
+        SC_FREE(sc->pubkey->key, 2 * n * sizeof(SINT32));
+        sc->privkey->len = 0;
+        sc->pubkey->len = 0;
+        goto finish_free;
+    }
 #else
     // Create the polynomial basis matrices if they are to be maintained in memory
     if (sc->dlp_ibe->keep_matrices) {
@@ -552,11 +567,13 @@ SINT32 dlp_ibe_keygen(safecrypto_t *sc)
     SC_PRINT_DEBUG(sc, "Print keys\n");
     SC_PRINT_KEYS(sc, SC_LEVEL_DEBUG, 32);
 
+    retval = SC_FUNC_SUCCESS;
+
 finish_free:
     // Clear the temporary memory used for generation
     SC_MEMZERO(gpv.f, 5 * n * sizeof(SINT32));
 
-    return SC_FUNC_SUCCESS;
+    return retval;
 }
 
 #endif // DISABLE_IBE_SERVER
@@ -587,6 +604,14 @@ SINT32 dlp_ibe_pubkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
     if (sc->pubkey->key) {
         SC_FREE(sc->pubkey->key, 2 * n * sizeof(SINT32));
     }
+    sc->pubkey->len = 0;
+
+    // The public key is always raw-coded, so its length is fixed
+    if (key_len != (((size_t)n * q_bits + 7) >> 3)) {
+        SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+        return SC_FUNC_FAILURE;
+    }
+
     sc->pubkey->key = SC_MALLOC(2 * n * sizeof(SINT32));
     if (NULL == sc->pubkey->key) {
         return SC_FUNC_FAILURE;
@@ -596,9 +621,31 @@ SINT32 dlp_ibe_pubkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
     SINT32 *pubkey = (SINT32 *) sc->pubkey->key;
     sc_packer_t *packer = utils_entropy.pack_create(sc, &sc->coding_pub_key,
         n * q_bits, key, key_len, NULL, 0);
-    entropy_poly_decode_32(packer, n, pubkey, q_bits,
+    if (NULL == packer) {
+        goto error;
+    }
+    SINT32 decoded = entropy_poly_decode_32(packer, n, pubkey, q_bits,
         UNSIGNED_COEFF, SC_ENTROPY_NONE, 0);
     utils_entropy.pack_destroy(&packer);
+    if (SC_OK != decoded) {
+        goto error;
+    }
+
+    // Every coefficient must be reduced mod q, and h = 0 is not a key
+    {
+        UINT32 any = 0;
+        for (i=0; i<n; i++) {
+            if ((UINT32)pubkey[i] >= sc->dlp_ibe->params->q) {
+                SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+                goto error;
+            }
+            any |= (UINT32)pubkey[i];
+        }
+        if (0 == any) {
+            SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+            goto error;
+        }
+    }
     sc->pubkey->len = n;
 
     // Store an NTT domain version of the public key
@@ -607,6 +654,11 @@ SINT32 dlp_ibe_pubkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
     sc->sc_ntt->normalize_32(pubkey + n, n, &sc->dlp_ibe->ntt);
 
     return SC_FUNC_SUCCESS;
+
+error:
+    SC_FREE(sc->pubkey->key, 2 * n * sizeof(SINT32));
+    sc->pubkey->len = 0;
+    return SC_FUNC_FAILURE;
 }
 
 #endif // DISABLE_IBE_CLIENT
@@ -647,10 +699,19 @@ static SINT32 extract_signed_key(safecrypto_t *sc, SINT32 *sc_key,
     q_bits_1       = 6 * 1.17 * sqrt((DOUBLE)sc->dlp_ibe->params->q / (DOUBLE)(2*n));
     q_bits_1       = 1 + sc_ceil_log2(q_bits_1);
     q_bits_2       = 5 + q_bits_1;
-    sign           = 1 << (q_bits_1 - 1);
-    q_min          = -sign;
-    q_max          = sign - 1;
-    sign_extension = ((1 << (32 - q_bits_1)) - 1) << q_bits_1;
+    sign           = (UINT32)1 << (q_bits_1 - 1);
+    q_min          = -(SINT32)sign;
+    q_max          = (SINT32)sign - 1;
+    sign_extension = (UINT32)0xFFFFFFFF << q_bits_1;
+
+    // A raw-coded key has a fixed length; an entropy-coded key may be
+    // shorter but never longer
+    size_t raw_len = ((size_t)2 * n * (q_bits_1 + q_bits_2) + 7) >> 3;
+    if ((SC_ENTROPY_NONE == sc->coding_priv_key.type)? key_len != raw_len :
+                                                       key_len > raw_len) {
+        SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+        return SC_FUNC_FAILURE;
+    }
 
     sc_packer_t *packer = utils_entropy.pack_create(sc, coding,
         2 * n * (q_bits_1 + q_bits_2), key, key_len, NULL, 0);
@@ -658,24 +719,29 @@ static SINT32 extract_signed_key(safecrypto_t *sc, SINT32 *sc_key,
         return SC_FUNC_FAILURE;
     }
 
-    entropy_poly_decode_32(packer, n, sc_key, q_bits_1,
+    SINT32 decoded = SC_OK;
+    decoded |= entropy_poly_decode_32(packer, n, sc_key, q_bits_1,
         SIGNED_COEFF, sc->coding_priv_key.type, 0);
-    entropy_poly_decode_32(packer, n, sc_key + n, q_bits_1,
+    decoded |= entropy_poly_decode_32(packer, n, sc_key + n, q_bits_1,
         SIGNED_COEFF, sc->coding_priv_key.type, 0);
-    entropy_poly_decode_32(packer, n, sc_key + 2*n, q_bits_2,
+    decoded |= entropy_poly_decode_32(packer, n, sc_key + 2*n, q_bits_2,
         SIGNED_COEFF, sc->coding_priv_key.type, 1);
-    entropy_poly_decode_32(packer, n, sc_key + 3*n, q_bits_2,
+    decoded |= entropy_poly_decode_32(packer, n, sc_key + 3*n, q_bits_2,
         SIGNED_COEFF, sc->coding_priv_key.type, 1);
 
     utils_entropy.pack_destroy(&packer);
 
-    return SC_FUNC_SUCCESS;
+    return (SC_OK == decoded)? SC_FUNC_SUCCESS : SC_FUNC_FAILURE;
 }
 
 SINT32 dlp_ibe_privkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
 {
     SINT32 *privkey;
     UINT32 n, n_bits, q;
+
+    if (NULL == sc || NULL == key) {
+        return SC_FUNC_FAILURE;
+    }
 
     n      = sc->dlp_ibe->params->n;
     n_bits = sc->dlp_ibe->params->n_bits;
@@ -684,6 +750,7 @@ SINT32 dlp_ibe_privkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
     if (sc->privkey->key) {
         SC_FREE(sc->privkey->key, 4 * n * sizeof(SINT32));
     }
+    sc->privkey->len = 0;
     sc->privkey->key = SC_MALLOC(4 * n * sizeof(SINT32));
     if (NULL == sc->privkey->key) {
         return SC_FUNC_FAILURE;
@@ -693,17 +760,25 @@ SINT32 dlp_ibe_privkey_load(safecrypto_t *sc, const UINT8 *key, size_t key_len)
     privkey = (SINT32 *) sc->privkey->key;
 
     // Extract the private key
-    extract_signed_key(sc, privkey, &sc->coding_priv_key, key, key_len);
-    sc->privkey->len = 4 * n;
+    if (SC_FUNC_SUCCESS != extract_signed_key(sc, privkey, &sc->coding_priv_key, key, key_len)) {
+        goto error;
+    }
 
 #if DLP_IBE_USE_ENHANCED_EXTRACT == 1
-    create_master_tree(sc, q, n_bits, privkey, privkey+n, privkey+2*n, privkey+3*n);
+    if (SC_FUNC_SUCCESS != create_master_tree(sc, q, n_bits, privkey, privkey+n, privkey+2*n, privkey+3*n)) {
+        goto error;
+    }
 #endif
+    sc->privkey->len = 4 * n;
 
     SC_PRINT_DEBUG(sc, "Private key loaded\n");
     SC_PRINT_KEYS(sc, SC_LEVEL_DEBUG, 32);
 
     return SC_FUNC_SUCCESS;
+
+error:
+    SC_FREE(sc->privkey->key, 4 * n * sizeof(SINT32));
+    return SC_FUNC_FAILURE;
 }
 
 SINT32 dlp_ibe_pubkey_encode(safecrypto_t *sc, UINT8 **key, size_t *key_len)
@@ -723,13 +798,23 @@ SINT32 dlp_ibe_pubkey_encode(safecrypto_t *sc, UINT8 **key, size_t *key_len)
 
     // Create a bit packer to compress the public key
     SINT32 *pubkey = (SINT32 *) sc->pubkey->key;
+    if (NULL == pubkey || n != sc->pubkey->len) {
+        return SC_FUNC_FAILURE;
+    }
     sc_packer_t *packer = utils_entropy.pack_create(sc, &sc->coding_pub_key,
         n * q_bits, NULL, 0, key, key_len);
-    entropy_poly_encode_32(packer, n, pubkey, q_bits, UNSIGNED_COEFF,
+    if (NULL == packer) {
+        return SC_FUNC_FAILURE;
+    }
+    SINT32 encoded = entropy_poly_encode_32(packer, n, pubkey, q_bits, UNSIGNED_COEFF,
         SC_ENTROPY_NONE, 0, &packer->sc->stats.components[SC_STAT_PUB_KEY][0].bits_coded);
 
     // Extract the buffer with the public key and release the packer resources
-    utils_entropy.pack_get_buffer(packer, key, key_len);
+    if (SC_OK != encoded ||
+        SC_FUNC_SUCCESS != utils_entropy.pack_get_buffer(packer, key, key_len)) {
+        utils_entropy.pack_destroy(&packer);
+        return SC_FUNC_FAILURE;
+    }
     utils_entropy.pack_destroy(&packer);
 
     return SC_FUNC_SUCCESS;
@@ -758,19 +843,30 @@ SINT32 dlp_ibe_privkey_encode(safecrypto_t *sc, UINT8 **key, size_t *key_len)
 
     // Create a bit packer to compress the private key polynomial f
     SINT32 *privkey = (SINT32 *) sc->privkey->key;
+    if (NULL == privkey || 4 * (size_t)n != sc->privkey->len) {
+        return SC_FUNC_FAILURE;
+    }
     sc_packer_t *packer = utils_entropy.pack_create(sc, &sc->coding_priv_key,
         2 * n * (q_bits_1 + q_bits_2), NULL, 0, key, key_len);
-    entropy_poly_encode_32(packer, n, privkey, q_bits_1,
+    if (NULL == packer) {
+        return SC_FUNC_FAILURE;
+    }
+    SINT32 encoded = SC_OK;
+    encoded |= entropy_poly_encode_32(packer, n, privkey, q_bits_1,
         SIGNED_COEFF, sc->coding_priv_key.type, 0, &packer->sc->stats.components[SC_STAT_PRIV_KEY][0].bits_coded);
-    entropy_poly_encode_32(packer, n, privkey + n, q_bits_1,
+    encoded |= entropy_poly_encode_32(packer, n, privkey + n, q_bits_1,
         SIGNED_COEFF, sc->coding_priv_key.type, 0, &packer->sc->stats.components[SC_STAT_PRIV_KEY][1].bits_coded);
-    entropy_poly_encode_32(packer, n, privkey + 2*n, q_bits_2,
+    encoded |= entropy_poly_encode_32(packer, n, privkey + 2*n, q_bits_2,
         SIGNED_COEFF, sc->coding_priv_key.type, 1, &packer->sc->stats.components[SC_STAT_PRIV_KEY][2].bits_coded);
-    entropy_poly_encode_32(packer, n, privkey + 3*n, q_bits_2,
+    encoded |= entropy_poly_encode_32(packer, n, privkey + 3*n, q_bits_2,
         SIGNED_COEFF, sc->coding_priv_key.type, 1, &packer->sc->stats.components[SC_STAT_PRIV_KEY][3].bits_coded);
 
     // Extract the buffer with the polynomial f and release the packer resources
-    utils_entropy.pack_get_buffer(packer, key, key_len);
+    if (SC_OK != encoded ||
+        SC_FUNC_SUCCESS != utils_entropy.pack_get_buffer(packer, key, key_len)) {
+        utils_entropy.pack_destroy(&packer);
+        return SC_FUNC_FAILURE;
+    }
     utils_entropy.pack_destroy(&packer);
 
     sc->stats.components[SC_STAT_PRIV_KEY][4].bits_coded += *key_len * 8;
@@ -935,6 +1031,13 @@ SINT32 dlp_ibe_extract(safecrypto_t *sc, size_t idlen, const UINT8 *id,
 
 
     f        = sc->privkey->key;
+    if (NULL == f || 4 * (size_t)n != sc->privkey->len
+#if DLP_IBE_USE_ENHANCED_EXTRACT == 1
+        || NULL == sc->dlp_ibe->master_tree
+#endif
+        ) {
+        return SC_FUNC_FAILURE;
+    }
     g        = f + n;
     F        = g + n;
     G        = F + n;
@@ -1019,10 +1122,13 @@ SINT32 dlp_ibe_extract(safecrypto_t *sc, size_t idlen, const UINT8 *id,
     if (NULL == packer) {
         goto finish;
     }
-    entropy_poly_encode_32(packer, n, v, q_bits, SIGNED_COEFF,
-        sc->coding_user_key.type, 2, &sc->stats.components[SC_STAT_EXTRACT][0].bits_coded);
+    if (SC_OK != entropy_poly_encode_32(packer, n, v, q_bits, SIGNED_COEFF,
+            sc->coding_user_key.type, 2, &sc->stats.components[SC_STAT_EXTRACT][0].bits_coded) ||
+        SC_FUNC_SUCCESS != utils_entropy.pack_get_buffer(packer, sk, sklen)) {
+        utils_entropy.pack_destroy(&packer);
+        goto finish;
+    }
     sc->stats.components[SC_STAT_EXTRACT][0].bits += q_bits * n;
-    utils_entropy.pack_get_buffer(packer, sk, sklen);
     utils_entropy.pack_destroy(&packer);
 
     retval = SC_FUNC_SUCCESS;
@@ -1092,8 +1198,12 @@ SINT32 dlp_ibe_secret_key(safecrypto_t *sc, size_t sklen, const UINT8 *sk)
     UINT32 q_bits = 6 * 1.17 * sqrt((DOUBLE)sc->dlp_ibe->params->q / (DOUBLE)(2*n));
     q_bits        = 8 + sc_ceil_log2(q_bits);
 
-    if (sklen > (n * q_bits + 7)>>3) {
-        fprintf(stderr, "sklen is too big\n");
+    // A raw-coded key has a fixed length; an entropy-coded key may be
+    // shorter but never longer
+    const size_t raw_len = ((size_t)n * q_bits + 7) >> 3;
+    if ((SC_ENTROPY_NONE == sc->coding_user_key.type)? sklen != raw_len :
+                                                       sklen > raw_len) {
+        SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
         return SC_FUNC_FAILURE;
     }
 
@@ -1102,8 +1212,15 @@ SINT32 dlp_ibe_secret_key(safecrypto_t *sc, size_t sklen, const UINT8 *sk)
     sk_coding.type          = SC_ENTROPY_NONE;
     sc_packer_t *packer = utils_entropy.pack_create(sc, &sk_coding,
         n * q_bits, sk, sklen, NULL, 0);
-    entropy_poly_decode_32(packer, n, sc->dlp_ibe->user_key, q_bits,
-        SIGNED_COEFF, sc->coding_user_key.type, 3);
+    if (NULL == packer) {
+        return SC_FUNC_FAILURE;
+    }
+    if (SC_OK != entropy_poly_decode_32(packer, n, sc->dlp_ibe->user_key, q_bits,
+            SIGNED_COEFF, sc->coding_user_key.type, 3)) {
+        utils_entropy.pack_destroy(&packer);
+        SC_MEMZERO(sc->dlp_ibe->user_key, 2 * n * sizeof(SINT32));
+        return SC_FUNC_FAILURE;
+    }
 
     /*for (i=0; i<n; i++) {
         UINT32 value;
@@ -1200,6 +1317,10 @@ SINT32 dlp_ibe_encrypt(safecrypto_t *sc,
 #endif
 
     // Obtain pointers to the public key (NTT domain version)
+    if (NULL == sc->pubkey->key || n != sc->pubkey->len) {
+        SC_LOG_ERROR(sc, SC_NULL_POINTER);
+        return SC_FUNC_FAILURE;
+    }
     h        = (SINT32 *) sc->pubkey->key;
     h_ntt    = (SINT32 *) sc->pubkey->key + n;
 
@@ -1346,9 +1467,10 @@ SINT32 dlp_ibe_encrypt(safecrypto_t *sc,
     for (i=0; i<n; i++) {
         v[i] >>= l;
     }
-    entropy_poly_encode_32(packer, n, u, q_bits, SIGNED_COEFF,
+    SINT32 encoded = SC_OK;
+    encoded |= entropy_poly_encode_32(packer, n, u, q_bits, SIGNED_COEFF,
         sc->coding_encryption.type, 4, &packer->sc->stats.components[SC_STAT_ENCRYPT][0].bits_coded);
-    entropy_poly_encode_32(packer, n, v, q_bits - l, SIGNED_COEFF,
+    encoded |= entropy_poly_encode_32(packer, n, v, q_bits - l, SIGNED_COEFF,
         sc->coding_encryption.type, 5, &packer->sc->stats.components[SC_STAT_ENCRYPT][1].bits_coded);
 
     // Decrypt the message in blocks of n/8 bytes
@@ -1356,7 +1478,7 @@ SINT32 dlp_ibe_encrypt(safecrypto_t *sc,
     for (i=0; i<n>>3; i++) {
         k[i] ^= from[i];
     }
-    entropy_poly_encode_8(packer, n>>3, k, 8, UNSIGNED_COEFF, SC_ENTROPY_NONE, 0, NULL);
+    encoded |= entropy_poly_encode_8(packer, n>>3, (SINT8 *)k, 8, UNSIGNED_COEFF, SC_ENTROPY_NONE, 0, NULL);
 #else
     for (i=0, j=0; i<flen; i++) {
         k[j] ^= from[i];
@@ -1378,7 +1500,15 @@ SINT32 dlp_ibe_encrypt(safecrypto_t *sc,
     SC_PRINT_1D_UINT8(sc, SC_LEVEL_DEBUG, "m ^ H(k)", k, n>>3);
 
     // Extracting buffer
-    utils_entropy.pack_get_buffer(packer, to, tlen);
+    if (SC_OK != encoded ||
+        SC_FUNC_SUCCESS != utils_entropy.pack_get_buffer(packer, to, tlen)) {
+        utils_entropy.pack_destroy(&packer);
+        SC_MEMZERO(sc->temp, DLP_IBE_NUM_TEMP_POLYNOMIALS * n * sizeof(SINT32));
+#ifdef DLP_USE_RANDOM_ORACLE_CSPRNG
+        prng_destroy(k_prng);
+#endif
+        return SC_FUNC_FAILURE;
+    }
     SC_PRINT_1D_UINT8(sc, SC_LEVEL_DEBUG, "Ciphertext", *to, *tlen);
     utils_entropy.pack_destroy(&packer);
 
@@ -1445,19 +1575,55 @@ SINT32 dlp_ibe_decrypt(safecrypto_t *sc, size_t flen, const UINT8 *from,
     k         = (UINT8*)(v + n);
     c         = k + n;
 
+    SINT32 retval = SC_FUNC_FAILURE;
+    sc_packer_t *ipacker = NULL, *opacker = NULL;
+#ifdef DLP_USE_RANDOM_ORACLE_CSPRNG
+    k_prng = NULL;
+#endif
+
+    if (NULL == from) {
+        return SC_FUNC_FAILURE;
+    }
+
+#ifdef SC_IBE_MESSAGE_LENGTH_N
+    // The ciphertext is (u, v, m ^ H(k)): n coefficients of q_bits, n of
+    // (q_bits - l) and n/8 bytes, all raw-coded, so its length is fixed
+    if (SC_ENTROPY_NONE == sc->coding_encryption.type &&
+        flen != (((size_t)n * (q_bits + q_bits - l) + 7) >> 3) + (n >> 3)) {
+        SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+        return SC_FUNC_FAILURE;
+    }
+#endif
+
     // Decompress the ciphertext
-    sc_packer_t *ipacker;
     ipacker = utils_entropy.pack_create(sc, &sc->coding_encryption,
         0, from, flen, NULL, 0);
     if (NULL == ipacker) {
         return SC_FUNC_FAILURE;
     }
-    entropy_poly_decode_32(ipacker, n, u, q_bits,
-        SIGNED_COEFF, sc->coding_encryption.type, 4);
-    entropy_poly_decode_32(ipacker, n, v, q_bits - l,
-        SIGNED_COEFF, sc->coding_encryption.type, 5);
+    if (SC_OK != entropy_poly_decode_32(ipacker, n, u, q_bits,
+            SIGNED_COEFF, sc->coding_encryption.type, 4) ||
+        SC_OK != entropy_poly_decode_32(ipacker, n, v, q_bits - l,
+            SIGNED_COEFF, sc->coding_encryption.type, 5)) {
+        SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+        goto finish;
+    }
+
+    // An honest u lies in [-q/2, q/2], and an honest v in that range shifted
+    // right by l bits; reject anything else
+    {
+        const SINT32 u_max = (SINT32)q2;
+        const SINT32 v_max = (SINT32)(q2 >> l);
+        const SINT32 v_min = -(SINT32)((q2 + (1 << l) - 1) >> l);
+        for (i=0; i<n; i++) {
+            if (u[i] < -u_max || u[i] > u_max || v[i] < v_min || v[i] > v_max) {
+                SC_LOG_ERROR(sc, SC_OUT_OF_BOUNDS);
+                goto finish;
+            }
+        }
+    }
     for (i=0; i<n; i++) {
-        v[i] <<= l;
+        v[i] *= (SINT32)1 << l; // v <<= l, without shifting a negative value
     }
     SC_PRINT_1D_INT32(sc, SC_LEVEL_DEBUG, "Received u", u, n);
     SC_PRINT_1D_INT32(sc, SC_LEVEL_DEBUG, "Received v", v, n);
@@ -1496,9 +1662,14 @@ SINT32 dlp_ibe_decrypt(safecrypto_t *sc, size_t flen, const UINT8 *from,
     sc_entropy_t coding_raw = {
         .type = SC_ENTROPY_NONE,
     };
-    sc_packer_t *opacker;
+#ifdef SC_IBE_MESSAGE_LENGTH_N
+    // The plaintext is always n/8 bytes, whatever the ciphertext length
+    opacker = utils_entropy.pack_create(sc, &coding_raw,
+        n, NULL, 0, to, tlen);
+#else
     opacker = utils_entropy.pack_create(sc, &coding_raw,
         flen * 8, NULL, 0, to, tlen);
+#endif
     if (NULL == opacker) {
         goto finish;
     }
@@ -1507,9 +1678,13 @@ SINT32 dlp_ibe_decrypt(safecrypto_t *sc, size_t flen, const UINT8 *from,
 #ifdef SC_IBE_MESSAGE_LENGTH_N
     for (i=0; i<n>>3; i++) {
         UINT32 temp;
-        utils_entropy.pack_remove(ipacker, &temp, 8);
+        if (SC_FUNC_SUCCESS != utils_entropy.pack_remove(ipacker, &temp, 8)) {
+            goto finish;
+        }
         temp ^= k[i];
-        utils_entropy.pack_insert(opacker, temp, 8);
+        if (SC_FUNC_SUCCESS != utils_entropy.pack_insert(opacker, temp, 8)) {
+            goto finish;
+        }
     }
 #else
     size_t mask = (n >> 3) - 1;
@@ -1532,23 +1707,30 @@ SINT32 dlp_ibe_decrypt(safecrypto_t *sc, size_t flen, const UINT8 *from,
         }
     }
 #endif
-    utils_entropy.pack_get_buffer(opacker, to, tlen);
-    utils_entropy.pack_destroy(&opacker);
-    utils_entropy.pack_destroy(&ipacker);
+    if (SC_FUNC_SUCCESS != utils_entropy.pack_get_buffer(opacker, to, tlen)) {
+        goto finish;
+    }
 
     SC_PRINT_1D_UINT8_HEX(sc, SC_LEVEL_DEBUG, "Message m", *to, *tlen);
 
     // Gather statistics
     sc->stats.decrypt_num++;
+    retval = SC_FUNC_SUCCESS;
 
 finish:
+    if (opacker) {
+        utils_entropy.pack_destroy(&opacker);
+    }
+    utils_entropy.pack_destroy(&ipacker);
     SC_MEMZERO(sc->temp, DLP_IBE_NUM_TEMP_POLYNOMIALS * n * sizeof(SINT32));
 
 #ifdef DLP_USE_RANDOM_ORACLE_CSPRNG
-    prng_destroy(k_prng);
+    if (k_prng) {
+        prng_destroy(k_prng);
+    }
 #endif
 
-    return SC_FUNC_SUCCESS;
+    return retval;
 }
 
 #endif // DISABLE_IBE_CLIENT

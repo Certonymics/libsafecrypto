@@ -20,6 +20,7 @@
 #include "safecrypto_private.h"
 #include <string.h>
 #include <limits.h>
+#include <stdint.h>
 
 #if __WORDSIZE == 64
 #define USE_64BIT_PACKER    1

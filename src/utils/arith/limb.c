@@ -198,7 +198,7 @@ sc_ulimb_t limb_inv_mod(sc_ulimb_t x, sc_ulimb_t y)
             x = quo;
         }
         else if (quo < (x << 1)) {
-            v2 = v1 - (v2 << 1);
+            v2 = v1 - 2 * v2; // not v2 << 1: v2 may be negative
             x = quo - y;
         }
         else {
@@ -218,7 +218,7 @@ sc_ulimb_t limb_inv_mod(sc_ulimb_t x, sc_ulimb_t y)
                 x = quo;
             }
             else if (quo < (x << 1)) {
-                v2 = v1 - (v2 << 1);
+                v2 = v1 - 2 * v2; // not v2 << 1: v2 may be negative
                 x = quo - y;
             }
             else {
